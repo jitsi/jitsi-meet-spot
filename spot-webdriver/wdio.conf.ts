@@ -30,6 +30,12 @@ export const config: WebdriverIO.MultiremoteConfig = {
 
     maxInstances: MAX_INSTANCES,
 
+    // Chrome runs with --headless=new and needs no X display. wdio otherwise
+    // spawns every worker through xvfb-run, and on the ubuntu-26.04 runner
+    // image the worker's first IPC write to the launcher then fails with
+    // "write EINVAL", so every spec crashes before it starts.
+    autoXvfb: false,
+
     // These specs drive a real, external Jitsi-Meet deployment, so a few are
     // occasionally flaky for reasons outside this repo (e.g. reconnect timing,
     // recovering to the calendar after cancelling a meeting join). Retry a
