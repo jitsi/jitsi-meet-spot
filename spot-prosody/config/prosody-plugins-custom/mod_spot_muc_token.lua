@@ -77,7 +77,7 @@ local function verify_user(session, stanza)
 	local user_jid = stanza.attr.from;
 	if is_admin(user_jid) then
 		log("debug", "Token not required from admin user: %s", user_jid);
-		return nil;
+		return true;
 	end
 
     log("debug",
@@ -88,20 +88,29 @@ local function verify_user(session, stanza)
         session.send(
             st.error_reply(
                 stanza, "cancel", "not-allowed", "Room and token mismatched"));
-        return false; -- we need to just return non nil
+        return false;
     end
 	log("debug",
         "allowed: %s to enter/create room: %s", user_jid, stanza.attr.to);
+	return true;
 end
 
 module:hook("muc-room-pre-create", function(event)
 	local origin, stanza = event.origin, event.stanza;
 	log("debug", "pre create: %s %s", tostring(origin), tostring(stanza));
-	return verify_user(origin, stanza);
-end);
+	if not verify_user(origin, stanza) then
+		-- MUC aborts only on a truthy return; false or nil lets the
+		-- create/join continue.
+		return true;
+	end
+end, 99);
 
 module:hook("muc-occupant-pre-join", function(event)
 	local origin, room, stanza = event.origin, event.room, event.stanza;
 	log("debug", "pre join: %s %s", tostring(room), tostring(stanza));
-	return verify_user(origin, stanza);
-end);
+	if not verify_user(origin, stanza) then
+		-- Run before the built-in checks (password, bans, members-only)
+		-- and abort the join on a mismatch.
+		return true;
+	end
+end, 99);
