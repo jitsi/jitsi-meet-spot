@@ -21,7 +21,7 @@ import {
 import { logger } from 'common/logger';
 import { ROUTES, withRouter } from 'common/routing';
 import { Loading } from 'common/ui';
-import { findWhitelistedMeetingUrl } from 'common/utils';
+import { isUrlOnKnownDomains } from 'common/utils';
 import React from 'react';
 import { connect } from 'react-redux';
 
@@ -106,10 +106,10 @@ export class Meeting extends React.Component<IProps, IState> {
 
         this._useJwt = false;
 
+        // Only hand the TV's JWT to a meeting whose own host is one of the
+        // configured jwtDomains. With no jwtDomains configured it's never sent.
         if (this._queryParams.location && props.jwt) {
-            this._useJwt = Boolean(findWhitelistedMeetingUrl(
-                [ this._queryParams.location ], props.jwtDomains ?? []
-            ));
+            this._useJwt = isUrlOnKnownDomains(this._queryParams.location, props.jwtDomains ?? []);
         }
 
         this.state = {

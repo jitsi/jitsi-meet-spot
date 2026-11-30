@@ -1,4 +1,4 @@
-import { findWhitelistedMeetingUrl, isValidMeetingUrl } from './meeting';
+import { findWhitelistedMeetingUrl, isUrlOnKnownDomains, isValidMeetingUrl } from './meeting';
 
 describe('meeting utils', () => {
     describe('findWhitelistedMeetingUrl', () => {
@@ -73,6 +73,57 @@ describe('meeting utils', () => {
 
             expect(findWhitelistedMeetingUrl(fields, knownDomains)).toEqual(meetingUrl);
         });
+
+        it('does not match allowed domains appearing outside the host', () => {
+            const knownDomains = [ 'meet.jit.si', 'stage.8x8.vc' ];
+
+            expect(findWhitelistedMeetingUrl(
+                [ 'https://attacker.example/a.stage.8x8.vc/b./room' ], knownDomains)).toBeUndefined();
+            expect(findWhitelistedMeetingUrl(
+                [ 'https://attacker.example/?u=https://meet.jit.si/room' ], knownDomains)).toBeUndefined();
+            expect(findWhitelistedMeetingUrl(
+                [ 'https://meet.jit.si@attacker.example/room' ], knownDomains)).toBeUndefined();
+            expect(findWhitelistedMeetingUrl(
+                [ 'https://meet.jit.si.attacker.example/room' ], knownDomains)).toBeUndefined();
+            expect(findWhitelistedMeetingUrl(
+                [ 'https://meetXjit.si/room' ], knownDomains)).toBeUndefined();
+        });
+
+        it('matches nothing with an empty domain list', () => {
+            expect(findWhitelistedMeetingUrl(
+                [ 'https://attacker.example/a.stage.8x8.vc/b./room' ], [])).toBeUndefined();
+            expect(findWhitelistedMeetingUrl([ 'https://meet.jit.si/room' ], [])).toBeUndefined();
+        });
+
+        it('skips non-matching urls and keeps searching the same field', () => {
+            expect(findWhitelistedMeetingUrl(
+                [ 'see https://attacker.example/meet.jit.si/x or https://meet.jit.si/room' ],
+                [ 'meet.jit.si' ]))
+                .toEqual('https://meet.jit.si/room');
+        });
+    });
+
+    describe('isUrlOnKnownDomains', () => {
+        it('matches the exact host and its subdomains', () => {
+            expect(isUrlOnKnownDomains('https://8x8.vc/room', [ '8x8.vc' ])).toBe(true);
+            expect(isUrlOnKnownDomains('https://stage.8x8.vc/room', [ '8x8.vc' ])).toBe(true);
+            expect(isUrlOnKnownDomains('https://STAGE.8x8.VC/room', [ '8x8.vc' ])).toBe(true);
+            expect(isUrlOnKnownDomains('https://stage.8x8.vc/room', [ '*.8x8.vc' ])).toBe(true);
+        });
+
+        it('does not match other hosts', () => {
+            expect(isUrlOnKnownDomains('https://evil8x8.vc/room', [ '8x8.vc' ])).toBe(false);
+            expect(isUrlOnKnownDomains('https://attacker.example/a.stage.8x8.vc/b./room', [ '8x8.vc' ]))
+                .toBe(false);
+            expect(isUrlOnKnownDomains('https://8x8.vc@attacker.example/room', [ '8x8.vc' ])).toBe(false);
+            expect(isUrlOnKnownDomains('javascript://8x8.vc/%0aalert(1)', [ '8x8.vc' ])).toBe(false);
+            expect(isUrlOnKnownDomains('not a url', [ '8x8.vc' ])).toBe(false);
+        });
+
+        it('matches nothing with an empty domain list', () => {
+            expect(isUrlOnKnownDomains('https://8x8.vc/room', [])).toBe(false);
+            expect(isUrlOnKnownDomains('https://attacker.example/b./room', [])).toBe(false);
+        });
     });
 
     describe('isValidMeetingUrl', () => {
@@ -95,6 +146,18 @@ describe('meeting utils', () => {
 
         it('for urls not matching the whitelist returns false', () => {
             expect(isValidMeetingUrl('https://any.jitsi.net/testname1234', [ 'meet.jit.si' ])).toBe(false);
+        });
+
+        it('checks the host of the url itself, not urls embedded in it', () => {
+            const whitelist = [ 'meet.jit.si', 'stage.8x8.vc' ];
+
+            expect(isValidMeetingUrl('https://attacker.example/a.stage.8x8.vc/b./room', whitelist)).toBe(false);
+            expect(isValidMeetingUrl('https://attacker.example/x https://meet.jit.si/room', whitelist)).toBe(false);
+            expect(isValidMeetingUrl('https://meetXjit.si/room', whitelist)).toBe(false);
+        });
+
+        it('for an empty whitelist returns false', () => {
+            expect(isValidMeetingUrl('https://meet.jit.si/testname1234', [])).toBe(false);
         });
     });
 });
