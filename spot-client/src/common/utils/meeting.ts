@@ -5,6 +5,77 @@ const ASPECT_RATIO = 16 / 9;
 const MIN_HEIGHT = 180;
 
 /**
+ * Matches candidate http(s) urls embedded in free text, such as calendar event
+ * fields. A candidate is only a url-looking substring; whether it is actually
+ * allowed is decided by {@link isUrlOnKnownDomains} on its parsed host.
+ */
+const CANDIDATE_URL_REGEXP = /https?:\/\/[^\s<>$]+/gi;
+
+/**
+ * Normalizes a configured domain entry to a plain lowercase hostname.
+ *
+ * Historically entries were interpolated into a regular expression, so a few
+ * deployments may use wildcard-style prefixes such as {@code *.example.com} or
+ * {@code .*example.com}. Subdomains are always allowed (see
+ * {@link isUrlOnKnownDomains}), so those prefixes are simply stripped.
+ *
+ * @param domain - The configured domain entry.
+ * @returns The normalized hostname, or an empty string if nothing is left.
+ */
+function _normalizeDomain(domain: unknown): string {
+    if (typeof domain !== 'string') {
+        return '';
+    }
+
+    return domain
+        .trim()
+        .toLowerCase()
+        .replace(/^(\.\*|\*)?\.?/, '')
+        .replace(/\.$/, '');
+}
+
+/**
+ * Checks whether the host of the given url is one of the known domains, or a
+ * subdomain of one of them. Matching is done on the hostname parsed with the
+ * WHATWG URL parser (the same parser used to build the meeting frame), so
+ * paths, query strings, credentials and the like can never satisfy the check.
+ *
+ * @param url - The url to check.
+ * @param knownDomains - The list of allowed domains. An empty list allows
+ * nothing.
+ * @returns {boolean}
+ */
+export function isUrlOnKnownDomains(url: string, knownDomains: string[]): boolean {
+    if (typeof url !== 'string' || !Array.isArray(knownDomains) || knownDomains.length === 0) {
+        return false;
+    }
+
+    let parsed: URL;
+
+    try {
+        parsed = new URL(url);
+    } catch {
+        return false;
+    }
+
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        return false;
+    }
+
+    const hostname = parsed.hostname.toLowerCase().replace(/\.$/, '');
+
+    if (!hostname) {
+        return false;
+    }
+
+    return knownDomains.some(entry => {
+        const domain = _normalizeDomain(entry);
+
+        return Boolean(domain) && (hostname === domain || hostname.endsWith(`.${domain}`));
+    });
+}
+
+/**
  * Extrapolates a url for a meeting from given strings and matching domains.
  *
  * @param fieldsToSearch - The strings from which to attempt to
@@ -17,58 +88,38 @@ export function findWhitelistedMeetingUrl(
         fieldsToSearch: string[],
         knownDomains: string[]
 ): string | undefined {
-    const linkTerminatorPattern = '[^\\s<>$]';
-    const urlRegExp
-        = `http(s)?://(.*\\.)?(${knownDomains.join('|')})/${linkTerminatorPattern}+`;
-
-    // Exclude static because jitsi meeting events may include urls to the
-    // dial in info page, hosted in the static directory.
-    const excludePattern = '/static/';
-
     for (const field of fieldsToSearch) {
-        if (typeof field === 'string') {
-            const match = _checkPattern(field, urlRegExp, excludePattern);
+        if (typeof field !== 'string') {
+            continue;
+        }
 
-            if (match) {
-                const url = parseURIString(match);
+        for (const [ candidate ] of field.matchAll(CANDIDATE_URL_REGEXP)) {
+            if (!isUrlOnKnownDomains(candidate, knownDomains)) {
+                continue;
+            }
 
-                if (url) {
-                    return url.toString();
+            // Exclude static because jitsi meeting events may include urls to
+            // the dial in info page, hosted in the static directory.
+            if (new URL(candidate).pathname.toLowerCase().includes('/static/')) {
+                continue;
+            }
+
+            // A meeting url needs a meeting name.
+            if (!parseMeetingUrl(candidate).meetingName) {
+                continue;
+            }
+
+            const url = parseURIString(candidate);
+
+            if (url) {
+                const result = url.toString();
+
+                // Guard against any difference between the two url parsers.
+                if (isUrlOnKnownDomains(result, knownDomains)) {
+                    return result;
                 }
             }
         }
-    }
-
-    return undefined;
-}
-
-/**
- * Checks a string against a positive pattern and a negative pattern. Returns
- * the string if it matches the positive pattern and doesn't provide any match
- * against the negative pattern. Null otherwise.
- *
- * @param str - The string to check.
- * @param positivePattern - The positive pattern.
- * @param negativePattern - The negative pattern.
- * @returns {string}
- */
-function _checkPattern(
-        str: string,
-        positivePattern: string,
-        negativePattern: string
-): string | undefined {
-    const positiveRegExp = new RegExp(positivePattern, 'gi');
-
-    let positiveMatch = positiveRegExp.exec(str);
-
-    while (positiveMatch !== null) {
-        const url = positiveMatch[0];
-
-        if (!new RegExp(negativePattern, 'gi').exec(url)) {
-            return url;
-        }
-
-        positiveMatch = positiveRegExp.exec(str);
     }
 
     return undefined;
@@ -96,7 +147,7 @@ export function isValidMeetingName(meetingName?: string): boolean {
  * meeting.
  * @param knownDomains - The whitelist of meeting urls which
  * are valid matches. If not provided then all valid meeting urls are considered
- * whitelisted.
+ * whitelisted. An empty list allows no url.
  * @returns {boolean}
  */
 export function isValidMeetingUrl(meetingUrl: string, knownDomains?: string[]): boolean {
@@ -113,7 +164,10 @@ export function isValidMeetingUrl(meetingUrl: string, knownDomains?: string[]): 
             return false;
         }
 
-        return !knownDomains || Boolean(findWhitelistedMeetingUrl([ meetingUrl ], knownDomains));
+        // Check the host of this exact url. Searching for an allowed url
+        // somewhere inside the string would accept e.g.
+        // 'https://evil.example/x https://meet.jit.si/room'.
+        return !knownDomains || isUrlOnKnownDomains(meetingUrl, knownDomains);
     } catch {
         return false;
     }
